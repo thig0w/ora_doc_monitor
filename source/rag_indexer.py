@@ -162,34 +162,35 @@ def _index_folder(
         return 0
 
     total = 0
-    for pdf_path in progressbar.track(pdf_files, description=f"[cyan]{source_desc}"):
+    task = progressbar.add_task(f"[cyan]{source_desc}", total=len(pdf_files))
+    for pdf_path in pdf_files:
         records = _pdf_to_chunk_records(pdf_path, source_desc, source_type, doc_id)
-        if not records:
-            continue
-        _embed_records(model, records)
-        conn.executemany(
-            """
-            INSERT INTO chunks (
-                source_path, source_desc, source_type, doc_id,
-                filename, page_number, chunk_index, chunk_text, embedding
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    r["source_path"],
-                    r["source_desc"],
-                    r["source_type"],
-                    r["doc_id"],
-                    r["filename"],
-                    r["page_number"],
-                    r["chunk_index"],
-                    r["chunk_text"],
-                    r["embedding"],
-                )
-                for r in records
-            ],
-        )
-        total += len(records)
+        if records:
+            _embed_records(model, records)
+            conn.executemany(
+                """
+                INSERT INTO chunks (
+                    source_path, source_desc, source_type, doc_id,
+                    filename, page_number, chunk_index, chunk_text, embedding
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        r["source_path"],
+                        r["source_desc"],
+                        r["source_type"],
+                        r["doc_id"],
+                        r["filename"],
+                        r["page_number"],
+                        r["chunk_index"],
+                        r["chunk_text"],
+                        r["embedding"],
+                    )
+                    for r in records
+                ],
+            )
+            total += len(records)
+        progressbar.advance(task)
     return total
 
 
@@ -208,24 +209,32 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         console.print("[bold]Loading embedding model...[/bold]")
         model = TextEmbedding(model_name=EMBEDDING_MODEL)
 
-        auth_doc_id = ",".join(s["doc_id"] for s in sources_auth)
-        auth_chunks = _index_folder(
-            cwd / AUTH_FOLDER, AUTH_FOLDER, "auth", auth_doc_id, model, conn
-        )
-        logger.info(f"Auth: {auth_chunks} chunks indexed")
-
-        noauth_total = 0
-        for source in sources_noauth:
-            n = _index_folder(
-                cwd / source["desc"],
-                source["desc"],
-                "noauth",
-                source["doc_id"],
-                model,
-                conn,
+        with progressbar:
+            total_sources = 1 + len(sources_noauth)
+            sources_task = progressbar.add_task(
+                "[bold white]Sources", total=total_sources
             )
-            logger.info(f"{source['desc']}: {n} chunks indexed")
-            noauth_total += n
+
+            auth_doc_id = ",".join(s["doc_id"] for s in sources_auth)
+            auth_chunks = _index_folder(
+                cwd / AUTH_FOLDER, AUTH_FOLDER, "auth", auth_doc_id, model, conn
+            )
+            progressbar.advance(sources_task)
+            logger.info(f"Auth: {auth_chunks} chunks indexed")
+
+            noauth_total = 0
+            for source in sources_noauth:
+                n = _index_folder(
+                    cwd / source["desc"],
+                    source["desc"],
+                    "noauth",
+                    source["doc_id"],
+                    model,
+                    conn,
+                )
+                progressbar.advance(sources_task)
+                logger.info(f"{source['desc']}: {n} chunks indexed")
+                noauth_total += n
 
         console.print("[bold]Building HNSW index...[/bold]")
         _finalize_index(conn)
