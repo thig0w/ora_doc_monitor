@@ -24,6 +24,14 @@
             "desc": "blueprint func docs",
             "old_doc_id": "2677553.1",
             "doc_id": "KB696323"
+        },
+        {
+            "desc": "MRPH",
+            "doc_id": "KB879757"
+        },
+        {
+            "desc": "PH",
+            "doc_id": "KB695178"
         }
     ],
     "noauth_req": [
