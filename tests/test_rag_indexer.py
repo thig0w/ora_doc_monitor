@@ -32,6 +32,18 @@ class FakeVector(list):
         return list(self)
 
 
+def _fake_embed_texts(texts):
+    import numpy as np
+
+    out = []
+    for text in texts:
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        out.append(
+            [((digest[i % len(digest)] + i) % 97) / 97.0 for i in range(EMBEDDING_DIM)]
+        )
+    return np.asarray(out, dtype="float32")
+
+
 class FakeModel:
     """Deterministic stand-in for the embedding model."""
 
@@ -179,7 +191,7 @@ def corpus(tmp_path, monkeypatch):
         func / "guide_b.pdf", "Allocations distribute merchandise to stores. " * 6
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(rag_indexer, "TextEmbedding", FakeModel)
+    monkeypatch.setattr(rag_indexer, "_embed_texts", _fake_embed_texts)
     return tmp_path
 
 
