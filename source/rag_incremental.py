@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 
 import duckdb
-import numpy as np
 from interface import console, logger
+from rag_cache import embed_with_cache, notify
 from rag_schema import (
     DOC_STATUS_DUPLICATE,
     DOC_STATUS_EXCLUDED,
@@ -21,7 +21,6 @@ from rag_schema import (
     V1_SCHEMA_VERSION,
     DocumentInfo,
     check_schema_supported,
-    fill_embedding_cache,
     get_meta,
     insert_document_pages,
     set_meta,
@@ -469,19 +468,16 @@ def index_incremental(ri, sources_auth, sources_noauth) -> IncrementalStats:
 
             all_records = [r for _, recs, _ in pending for r in recs]
             start = time.perf_counter()
-            # PR 2 embeds every chunk of new/changed documents. Reuse from
-            # embedding_cache is added in PR 3.
-            embeddings = (
-                ri._embed_texts([r["chunk_text"] for r in all_records])
-                if all_records
-                else np.empty((0, ri.EMBEDDING_DIM), dtype=np.float32)
-            )
+            # Reuse cached embeddings by chunk_hash; embed only misses, in
+            # batches checkpointed to embedding_cache.
+            embeddings, embedded, reused = embed_with_cache(ri, conn, all_records)
             stats.stages["embed"] = time.perf_counter() - start
-            stats.chunks_embedded = len(all_records)
+            stats.chunks_embedded = embedded
+            stats.chunks_reused = reused
 
             start = time.perf_counter()
             offset = 0
-            for entry, recs, pages in pending:
+            for docs_committed, (entry, recs, pages) in enumerate(pending, start=1):
                 vecs = embeddings[offset : offset + len(recs)]
                 offset += len(recs)
                 doc_key = entry.info.doc_key
@@ -496,8 +492,7 @@ def index_incremental(ri, sources_auth, sources_noauth) -> IncrementalStats:
                     conn.execute("ROLLBACK")
                     raise
                 stats.chunks_written += len(recs)
-            if all_records:
-                fill_embedding_cache(conn, ri.EMBEDDING_MODEL, ri.EMBEDDING_DIM)
+                notify("document", docs_committed)
             stats.stages["load"] = (
                 stats.stages.get("load_delete", 0.0) + time.perf_counter() - start
             )
@@ -547,6 +542,7 @@ def _print_summary(stats: IncrementalStats, db_path: Path) -> None:
         f"  docs skipped:   {stats.docs_skipped}",
         f"  chunks written: {stats.chunks_written}",
         f"  chunks embedded:{stats.chunks_embedded:>6}",
+        f"  chunks reused:  {stats.chunks_reused}",
         f"  chunks deleted: {stats.chunks_deleted}",
     ]
     for name in (
