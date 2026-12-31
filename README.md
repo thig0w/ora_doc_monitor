@@ -60,6 +60,18 @@ python -m source.cli --download
 python -m source.cli --workers 4
 ```
 
+## RAG Index
+
+RAG is optional. The following command installs the `rag` extra on demand
+and rebuilds the vector index:
+
+```bash
+uv run poe index
+```
+
+A later `uv run poe sync` or `uv sync` removes these optional dependencies,
+which is expected. The next `uv run poe index` reinstalls them automatically.
+
 ## How It Works
 
 1. **Download** — Fetches PDFs in parallel from two source types into temporary `_work` folders:

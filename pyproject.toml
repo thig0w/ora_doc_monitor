@@ -1,6 +1,6 @@
 [project]
 name = "oradocmonitor"
-version = "1.2.0"
+version = "1.4.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,14 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "requests>=2.32.3",
     "rich>=14.0.0",
+]
+
+[project.optional-dependencies]
+rag = [
+    "duckdb==2.0.1",
+    "fastembed>=0.4.0",
+    "pyarrow>=27.0.0",
+    "pymupdf4llm>=0.0.17",
 ]
 
 [dependency-groups]
@@ -131,7 +139,7 @@ PYTHONPATH = "source"
 [tool.poe.tasks.sync]
 help     = "Upgrade all deps (no cache) and reinstall Playwright Firefox"
 sequence = [
-    { cmd = "uv --no-cache sync --upgrade" },
+    { cmd = "uv --no-cache sync --link-mode=copy --upgrade" },
     { cmd = "playwright install firefox" },
 ]
 
@@ -181,3 +189,7 @@ cmd  = "uv run python -m source.cli --headed"
 [tool.poe.tasks.pre-commit]
 help = "Run pre-commit hooks on all files"
 cmd  = "pre-commit run --all-files"
+
+[tool.poe.tasks.index]
+help = "Drop and rebuild the RAG vector index from all doc folders"
+cmd  = "uv run --extra rag python -m source.rag_indexer"
