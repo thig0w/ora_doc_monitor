@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import resource
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -89,9 +90,11 @@ class RunTimings:
 
 def _peak_rss_mb() -> float:
     """Peak RSS of this process and its finished children, in MB."""
-    self_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    child_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    return max(self_kb, child_kb) / 1024
+    self_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    child_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # macOS reports ru_maxrss in bytes; Linux reports it in kilobytes.
+    divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+    return max(self_rss, child_rss) / divisor
 
 
 def _file_md5(path: Path) -> str:
