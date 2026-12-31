@@ -20,6 +20,7 @@ dependencies = [
 rag = [
     "duckdb==2.0.1",
     "fastembed>=0.4.0",
+    "pyarrow>=27.0.0",
     "pymupdf4llm>=0.0.17",
 ]
 
