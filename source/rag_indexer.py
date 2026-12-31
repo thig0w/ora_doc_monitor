@@ -17,7 +17,7 @@ import pyarrow as pa
 import pymupdf
 from interface import console, logger
 from rag_cache import embed_with_cache
-from rag_incremental import IncrementalStats, index_incremental
+from rag_incremental import IncrementalStats, index_incremental, summary_lines
 from rag_schema import (
     DOC_STATUS_DUPLICATE,
     DOC_STATUS_EXCLUDED,
@@ -33,6 +33,7 @@ from rag_schema import (
     insert_document_pages,
     migrate_index_file,
     record_run,
+    table_exists,
     upsert_documents,
 )
 
@@ -817,7 +818,11 @@ def _extract_workers() -> int:
 
 
 def _write_timing_summary(
-    timings: RunTimings, log_path: Path, total_chunks: int
+    timings: RunTimings,
+    log_path: Path,
+    total_chunks: int,
+    stats: IncrementalStats | None = None,
+    mode: str = "rebuild",
 ) -> None:
     lines = ["RAG indexing timing summary", ""]
     lines.append(f"Extractor: {EXTRACTOR}")
@@ -863,6 +868,11 @@ def _write_timing_summary(
         f"no_text={timings.count('no_text')} "
         f"chunks={total_chunks}"
     )
+    if stats is not None:
+        counts = summary_lines(stats, mode=mode, include_timings=False)
+        lines.extend(["", *counts])
+        for line in counts:
+            logger.info(line)
     summary = "\n".join(lines)
     log_path.write_text(summary + "\n", encoding="utf-8")
     for name, seconds in stage_rows:
@@ -933,7 +943,60 @@ def _bulk_insert(
         conn.unregister("chunks_arrow")
 
 
-def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
+def _rebuild_stats(db_path: Path, documents: list[DocumentInfo]) -> IncrementalStats:
+    """Compare a full build with the index it replaces, for reporting only."""
+    stats = IncrementalStats(docs_seen=len(documents))
+    previous: dict[str, tuple] = {}
+    previous_chunks: dict[str, int] = {}
+    if db_path.exists():
+        old = duckdb.connect(str(db_path), read_only=True)
+        try:
+            if table_exists(old, "documents"):
+                previous = {
+                    r[0]: r[1:]
+                    for r in old.execute(
+                        "SELECT doc_key, file_hash, status, duplicate_of, extractor "
+                        "FROM documents"
+                    ).fetchall()
+                }
+                previous_chunks = dict(
+                    old.execute(
+                        "SELECT doc_key, count(*) FROM chunks GROUP BY doc_key"
+                    ).fetchall()
+                )
+        finally:
+            old.close()
+    for d in documents:
+        if d.status in (DOC_STATUS_EXCLUDED, DOC_STATUS_DUPLICATE):
+            stats.docs_skipped += 1
+        prev = previous.get(d.doc_key)
+        if prev is None:
+            stats.docs_added += 1
+            continue
+        file_hash, status, duplicate_of, extractor = prev
+        if (file_hash, status, duplicate_of) != (
+            d.file_hash,
+            d.status,
+            d.duplicate_of,
+        ) or (
+            d.status == DOC_STATUS_INDEXED
+            and extractor is not None
+            and extractor != d.extractor
+        ):
+            stats.docs_changed += 1
+            stats.chunks_deleted += previous_chunks.get(d.doc_key, 0)
+        else:
+            stats.docs_unchanged += 1
+    current = {d.doc_key for d in documents}
+    for doc_key in previous.keys() - current:
+        stats.docs_removed += 1
+        stats.chunks_deleted += previous_chunks.get(doc_key, 0)
+    return stats
+
+
+def index_docs(
+    sources_auth: list[dict], sources_noauth: list[dict]
+) -> IncrementalStats:
     cwd = Path(os.getcwd())
     db_path = cwd / DB_PATH
     building_path = cwd / DB_BUILDING_PATH
@@ -951,6 +1014,7 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
     run_started_at = datetime.now()
 
     _refuse_newer_schema(db_path)
+    first_build = not db_path.exists()
     cache_sources, saved_building = _cache_sources(db_path, building_path)
     _remove_db_files(building_path)
 
@@ -1015,19 +1079,23 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         start = time.perf_counter()
         _bulk_insert(conn, records, embeddings)
         insert_document_pages(conn, page_rows)
+        stats = _rebuild_stats(db_path, documents)
+        stats.extracted_docs = sorted(job[4] for _, job in jobs)
+        stats.chunks_written = len(records)
+        stats.chunks_embedded = chunks_embedded
+        stats.chunks_reused = chunks_reused
         run_id = record_run(
             conn,
             "rebuild",
             "success",
             EMBEDDING_MODEL,
             run_started_at,
-            docs_seen=len(timings.files),
-            docs_added=sum(1 for d in documents if d.status == DOC_STATUS_INDEXED),
-            docs_skipped=sum(
-                1
-                for d in documents
-                if d.status in (DOC_STATUS_EXCLUDED, DOC_STATUS_DUPLICATE)
-            ),
+            docs_seen=stats.docs_seen,
+            docs_added=stats.docs_added,
+            docs_changed=stats.docs_changed,
+            docs_removed=stats.docs_removed,
+            docs_unchanged=stats.docs_unchanged,
+            docs_skipped=stats.docs_skipped,
             chunks_written=len(records),
             chunks_embedded=chunks_embedded,
             chunks_reused=chunks_reused,
@@ -1059,7 +1127,29 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         console.print(
             f"[green]Index complete:[/green] {len(records)} chunks -> {db_path}"
         )
-        _write_timing_summary(timings, cwd / TIMING_SUMMARY_PATH, len(records))
+        stats.stages = {
+            name: timings.stages[name]
+            for name in (
+                "setup",
+                "inventory",
+                "extract",
+                "model_load",
+                "embed",
+                "insert",
+                "hnsw",
+                "fts",
+                "finalize",
+                "total",
+            )
+        }
+        _write_timing_summary(
+            timings,
+            cwd / TIMING_SUMMARY_PATH,
+            len(records),
+            stats=stats,
+            mode="initial build" if first_build else "rebuild",
+        )
+        return stats
     except Exception:
         timings.stages["total"] = time.perf_counter() - run_start
         logger.critical(f"Indexing failed — partial database at: {building_path}")

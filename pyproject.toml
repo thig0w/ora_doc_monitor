@@ -191,5 +191,9 @@ help = "Run pre-commit hooks on all files"
 cmd  = "pre-commit run --all-files"
 
 [tool.poe.tasks.index]
-help = "Drop and rebuild the RAG vector index from all doc folders"
+help = "Update the RAG vector index incrementally from all doc folders"
 cmd  = "uv run --extra rag python -m source.rag_indexer"
+
+[tool.poe.tasks.index-status]
+help = "Show the latest RAG indexing runs (read-only)"
+cmd  = "uv run --extra rag python -m source.rag_status"
