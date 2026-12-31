@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import json
 import os
@@ -6,6 +7,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
@@ -13,6 +15,23 @@ import numpy as np
 import pyarrow as pa
 import pymupdf
 from interface import console, logger
+from rag_schema import (
+    DOC_STATUS_DUPLICATE,
+    DOC_STATUS_EXCLUDED,
+    DOC_STATUS_INDEXED,
+    DOC_STATUS_NO_TEXT,
+    DocumentInfo,
+    check_schema_supported,
+    chunk_hash,
+    create_schema_v2,
+    file_sha256,
+    file_stat,
+    fill_embedding_cache,
+    insert_document_pages,
+    migrate_index_file,
+    record_run,
+    upsert_documents,
+)
 
 DB_PATH = "rag_index.duckdb"
 DB_BUILDING_PATH = "rag_index_building.duckdb"
@@ -127,26 +146,7 @@ def _setup_db(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute("LOAD vss")
     # HNSW indexes on file-backed databases require this option (DuckDB 1.5.x/2.0.x).
     conn.execute("SET hnsw_enable_experimental_persistence = true")
-    conn.execute("DROP SEQUENCE IF EXISTS chunk_id_seq")
-    conn.execute("DROP TABLE IF EXISTS chunks")
-    conn.execute("CREATE SEQUENCE chunk_id_seq START 1")
-    conn.execute(
-        f"""
-        CREATE TABLE chunks (
-            id           INTEGER    DEFAULT nextval('chunk_id_seq'),
-            source_path  VARCHAR    NOT NULL,
-            source_desc  VARCHAR    NOT NULL,
-            source_type  VARCHAR    NOT NULL,
-            doc_id       VARCHAR    NOT NULL,
-            filename     VARCHAR    NOT NULL,
-            page_number  INTEGER    NOT NULL,
-            chunk_index  INTEGER    NOT NULL,
-            chunk_text   VARCHAR    NOT NULL,
-            embedding    FLOAT[{EMBEDDING_DIM}] NOT NULL,
-            indexed_at   TIMESTAMP  DEFAULT now()
-        )
-        """
-    )
+    create_schema_v2(conn, EMBEDDING_DIM, EMBEDDING_MODEL, EXTRACTOR)
 
 
 def _finalize_index(conn: duckdb.DuckDBPyConnection) -> None:
@@ -177,9 +177,28 @@ def open_index(
 ) -> duckdb.DuckDBPyConnection:
     """Open a finished index with vss loaded so HNSW is available."""
     conn = duckdb.connect(str(path), read_only=read_only)
-    conn.execute("LOAD vss")
-    conn.execute("SET hnsw_enable_experimental_persistence = true")
+    try:
+        conn.execute("LOAD vss")
+        conn.execute("SET hnsw_enable_experimental_persistence = true")
+        check_schema_supported(conn)
+    except Exception:
+        conn.close()
+        raise
     return conn
+
+
+def migrate_index(path: str | Path = DB_PATH, base_dir: str | Path | None = None):
+    """Migrate an existing v1.4.0 index file to schema v2 in place.
+
+    Does nothing if the index is already schema v2. Never recomputes
+    embeddings: the cache is seeded from the stored vectors.
+    """
+    return migrate_index_file(
+        path,
+        EMBEDDING_MODEL,
+        EMBEDDING_DIM,
+        Path(base_dir) if base_dir is not None else None,
+    )
 
 
 def search(
@@ -551,7 +570,7 @@ def _pdf_to_chunk_records(
     source_type: str,
     doc_id: str,
     rel_path: str,
-) -> tuple[list[dict], int, int]:
+) -> tuple[list[dict], list[dict], int]:
     pages, table_pages = _extract_pdf_pages(pdf_path)
     records = []
     for page in pages:
@@ -566,9 +585,36 @@ def _pdf_to_chunk_records(
                     "page_number": page["page_number"],
                     "chunk_index": chunk_index,
                     "chunk_text": chunk_text,
+                    "doc_key": rel_path,
+                    "chunk_hash": chunk_hash(chunk_text),
+                    "token_count": count_tokens(chunk_text),
                 }
             )
-    return records, len(pages), table_pages
+    return records, pages, table_pages
+
+
+def _page_text(blocks: list[dict]) -> str:
+    """Plain rendering of the extracted blocks of one page."""
+    parts = []
+    for block in blocks:
+        if block["type"] == "text":
+            parts.append(block["text"])
+        else:
+            parts.append("\n".join([block["header"], *block["rows"]]))
+    return "\n\n".join(parts)
+
+
+def _page_rows(doc_key: str, pages: list[dict]) -> list[tuple[str, int, str, str]]:
+    """Rows for document_pages: (doc_key, page_number, blocks_json, text)."""
+    return [
+        (
+            doc_key,
+            page["page_number"],
+            json.dumps(page["blocks"], ensure_ascii=False),
+            _page_text(page["blocks"]),
+        )
+        for page in pages
+    ]
 
 
 def _extract_job(args: tuple) -> tuple:
@@ -633,8 +679,36 @@ def _relative_path(path: Path, cwd: Path) -> str:
         return f"{path.parent.name}/{path.name}"
 
 
+def _doc_info(
+    pdf_path: Path,
+    cwd: Path,
+    source_desc: str,
+    source_type: str,
+    doc_id: str,
+    status: str,
+    with_hash: bool,
+) -> DocumentInfo:
+    size, mtime_ns = file_stat(pdf_path)
+    return DocumentInfo(
+        doc_key=_relative_path(pdf_path, cwd),
+        source_desc=source_desc,
+        source_type=source_type,
+        doc_id=doc_id,
+        filename=pdf_path.name,
+        status=status,
+        file_hash=file_sha256(pdf_path) if with_hash else None,
+        file_size=size,
+        file_mtime_ns=mtime_ns,
+        extractor=EXTRACTOR if status == DOC_STATUS_INDEXED else None,
+    )
+
+
 def _collect_files(
-    cwd: Path, sources_auth: list[dict], sources_noauth: list[dict], timings: RunTimings
+    cwd: Path,
+    sources_auth: list[dict],
+    sources_noauth: list[dict],
+    timings: RunTimings,
+    documents: list[DocumentInfo] | None = None,
 ) -> list[tuple]:
     folders = [
         (
@@ -662,7 +736,7 @@ def _collect_files(
         if not pdf_files:
             logger.warning(f"No PDF files in {folder_path}")
             continue
-        seen_md5s: set[str] = set()
+        seen_md5s: dict[str, str] = {}
         for pdf_path in pdf_files:
             timing = FileTiming(folder_path.name, pdf_path.name, "indexed")
             timings.files.append(timing)
@@ -670,6 +744,18 @@ def _collect_files(
                 timing.status = "skipped_data_model"
                 logger.info(f"Skipping data model: {pdf_path.name}")
                 _log_file_timing(timing)
+                if documents is not None:
+                    documents.append(
+                        _doc_info(
+                            pdf_path,
+                            cwd,
+                            source_desc,
+                            source_type,
+                            doc_id,
+                            DOC_STATUS_EXCLUDED,
+                            with_hash=False,
+                        )
+                    )
                 continue
             start = time.perf_counter()
             md5 = _file_md5(pdf_path)
@@ -678,8 +764,33 @@ def _collect_files(
                 timing.status = "skipped_duplicate"
                 logger.info(f"Skipping duplicate: {pdf_path.name}")
                 _log_file_timing(timing)
+                if documents is not None:
+                    info = _doc_info(
+                        pdf_path,
+                        cwd,
+                        source_desc,
+                        source_type,
+                        doc_id,
+                        DOC_STATUS_DUPLICATE,
+                        with_hash=True,
+                    )
+                    info.duplicate_of = seen_md5s[md5]
+                    documents.append(info)
                 continue
-            seen_md5s.add(md5)
+            rel_path = _relative_path(pdf_path, cwd)
+            seen_md5s[md5] = rel_path
+            if documents is not None:
+                documents.append(
+                    _doc_info(
+                        pdf_path,
+                        cwd,
+                        source_desc,
+                        source_type,
+                        doc_id,
+                        DOC_STATUS_INDEXED,
+                        with_hash=True,
+                    )
+                )
             jobs.append(
                 (
                     timing,
@@ -688,7 +799,7 @@ def _collect_files(
                         source_desc,
                         source_type,
                         doc_id,
-                        _relative_path(pdf_path, cwd),
+                        rel_path,
                     ),
                 )
             )
@@ -776,6 +887,11 @@ def _bulk_insert(
                 [r["chunk_index"] for r in records], type=pa.int32()
             ),
             "chunk_text": pa.array([r["chunk_text"] for r in records]),
+            "doc_key": pa.array([r["doc_key"] for r in records]),
+            "chunk_hash": pa.array([r["chunk_hash"] for r in records]),
+            "token_count": pa.array(
+                [r["token_count"] for r in records], type=pa.int32()
+            ),
             "embedding": pa.FixedSizeListArray.from_arrays(
                 pa.array(
                     np.ascontiguousarray(embeddings).reshape(-1), type=pa.float32()
@@ -791,10 +907,12 @@ def _bulk_insert(
             """
             INSERT INTO chunks (
                 source_path, source_desc, source_type, doc_id,
-                filename, page_number, chunk_index, chunk_text, embedding
+                filename, page_number, chunk_index, chunk_text, embedding,
+                doc_key, chunk_hash, token_count
             )
             SELECT source_path, source_desc, source_type, doc_id,
-                   filename, page_number, chunk_index, chunk_text, embedding
+                   filename, page_number, chunk_index, chunk_text, embedding,
+                   doc_key, chunk_hash, token_count
             FROM chunks_arrow
             """
         )
@@ -821,7 +939,9 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
     )
     timings = RunTimings()
     run_start = time.perf_counter()
+    run_started_at = datetime.now()
 
+    _refuse_newer_schema(db_path)
     _remove_db_files(building_path)
 
     conn = duckdb.connect(str(building_path))
@@ -831,7 +951,9 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         timings.stages["setup"] = time.perf_counter() - start
 
         start = time.perf_counter()
-        jobs = _collect_files(cwd, sources_auth, sources_noauth, timings)
+        documents: list[DocumentInfo] = []
+        jobs = _collect_files(cwd, sources_auth, sources_noauth, timings, documents)
+        docs_by_key = {d.doc_key: d for d in documents}
         timings.stages["inventory"] = time.perf_counter() - start
 
         console.print(f"[bold]Extracting {len(jobs)} PDFs ({EXTRACTOR})...[/bold]")
@@ -846,17 +968,25 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         else:
             results = [_extract_job(j) for _, j in jobs]
         records: list[dict] = []
-        for (timing, _), (recs, pages, table_pages, secs) in zip(
+        page_rows: list[tuple[str, int, str, str]] = []
+        for (timing, job), (recs, pages, table_pages, secs) in zip(
             jobs, results, strict=True
         ):
             timing.seconds_extract = secs
-            timing.pages = pages
+            timing.pages = len(pages)
             timing.table_pages = table_pages
             timing.chunks = len(recs)
+            doc = docs_by_key.get(job[4])
+            if doc is not None:
+                doc.page_count = len(pages)
+                doc.chunk_count = len(recs)
             if not recs:
                 timing.status = "no_text"
                 logger.warning(f"No extractable text in {timing.filename}")
+                if doc is not None:
+                    doc.status = DOC_STATUS_NO_TEXT
             records.extend(recs)
+            page_rows.extend(_page_rows(job[4], pages))
         timings.stages["extract"] = time.perf_counter() - start
 
         start = time.perf_counter()
@@ -870,6 +1000,26 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
 
         start = time.perf_counter()
         _bulk_insert(conn, records, embeddings)
+        insert_document_pages(conn, page_rows)
+        run_id = record_run(
+            conn,
+            "rebuild",
+            "success",
+            EMBEDDING_MODEL,
+            run_started_at,
+            docs_seen=len(timings.files),
+            docs_added=sum(1 for d in documents if d.status == DOC_STATUS_INDEXED),
+            docs_skipped=sum(
+                1
+                for d in documents
+                if d.status in (DOC_STATUS_EXCLUDED, DOC_STATUS_DUPLICATE)
+            ),
+            chunks_written=len(records),
+            chunks_embedded=len(records),
+            chunks_reused=0,
+        )
+        upsert_documents(conn, documents, run_id)
+        fill_embedding_cache(conn, EMBEDDING_MODEL, EMBEDDING_DIM)
         timings.stages["insert"] = time.perf_counter() - start
 
         for timing, _ in jobs:
@@ -905,6 +1055,60 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         logger.remove(log_sink)
 
 
-if __name__ == "__main__":
+def _refuse_newer_schema(db_path: Path) -> None:
+    """Stop before rebuilding if the existing index needs newer code."""
+    if not db_path.exists():
+        return
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        check_schema_supported(conn)
+    finally:
+        conn.close()
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m source.rag_indexer",
+        description="Build the RAG vector index from the downloaded doc folders.",
+    )
+    parser.add_argument(
+        "--migrate",
+        action="store_true",
+        help=(
+            "migrate an existing v1.4.0 index to schema v2 in place, "
+            "without rebuilding or recomputing embeddings"
+        ),
+    )
+    parser.add_argument(
+        "--db",
+        default=DB_PATH,
+        help="index file for --migrate (default: rag_index.duckdb)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    if args.migrate:
+        db_path = Path(args.db)
+        if not db_path.exists():
+            raise SystemExit(f"Index not found: {db_path}")
+        result = migrate_index(db_path)
+        if result.migrated:
+            console.print(
+                f"[green]Migrated[/green] {db_path} to schema v2: "
+                f"{result.chunks} chunks, {result.documents} documents, "
+                f"{result.cache_rows} cached embeddings, "
+                f"{result.seconds:.2f}s"
+            )
+        else:
+            console.print(
+                f"{db_path} is already schema v{result.to_version}; nothing to migrate"
+            )
+        return
     _auth, _noauth = _read_sources()
     index_docs(_auth, _noauth)
+
+
+if __name__ == "__main__":
+    main()
