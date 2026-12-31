@@ -174,3 +174,7 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# RAG index artifacts
+*.duckdb
+*.duckdb.wal
