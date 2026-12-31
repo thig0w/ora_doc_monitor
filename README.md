@@ -63,17 +63,26 @@ python -m source.cli --workers 4
 ## RAG Index
 
 RAG is optional. The following command installs the `rag` extra on demand
-and rebuilds the vector index:
+and updates the vector index. By default the update is incremental: only new,
+changed and removed documents are processed.
 
 ```bash
 uv run poe index
+```
+
+Use `--rebuild` to drop the index and rebuild it from all documents:
+
+```bash
+uv run --extra rag python -m source.rag_indexer --rebuild
 ```
 
 A later `uv run poe sync` or `uv sync` removes these optional dependencies,
 which is expected. The next `uv run poe index` reinstalls them automatically.
 
 An index built by v1.4.0 can be upgraded to the current schema (v2) in place,
-without rebuilding and without recomputing embeddings:
+without rebuilding and without recomputing embeddings. The default
+incremental command also migrates a v1.4.0 index automatically before
+updating it:
 
 ```bash
 uv run --extra rag python -m source.rag_indexer --migrate
