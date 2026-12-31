@@ -11,6 +11,12 @@ uv sync
 uv run playwright install firefox
 ```
 
+On macOS 27, the system can block Playwright Firefox from accessing the default
+Firefox application data directory. The launcher then fails with
+`Could not find profile folder`. On macOS, this tool automatically gives each
+Firefox browser an isolated temporary application data directory and removes it
+when the browser closes. No additional macOS permissions are required.
+
 Create a `.env` file in the project root — `python-dotenv` loads it automatically:
 
 ```env

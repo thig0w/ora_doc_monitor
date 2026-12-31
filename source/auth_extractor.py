@@ -1,10 +1,14 @@
+import atexit
 import contextlib
+import functools
 import json
 import os
 import queue
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 from time import sleep
 
@@ -489,14 +493,61 @@ def _download_one(
         logger.warning(f"{_wid()}Download did not trigger for {text!r}: {e}")
 
 
+_browser_cleanup_state = threading.local()
+
+
+def _cleanup_worker_browser_data(worker):
+    @functools.wraps(worker)
+    def wrapped(*args, **kwargs):
+        callbacks = []
+        _browser_cleanup_state.callbacks = callbacks
+        try:
+            return worker(*args, **kwargs)
+        finally:
+            # Run again after Playwright has fully stopped, because Firefox may
+            # write to its application data directory while shutting down.
+            for callback in callbacks:
+                atexit.unregister(callback)
+                callback()
+            _browser_cleanup_state.callbacks = None
+
+    return wrapped
+
+
 def _launch_browser(p, headed: bool):
     """Launch Firefox with the project's standard options. Small helper shared by
     the bootstrap login browser and each worker browser."""
-    return p.firefox.launch(
+    options = dict(
         headless=not headed,
         slow_mo=300 if headed else 0,
         firefox_user_prefs={"pdfjs.disabled": True},
     )
+    if sys.platform != "darwin":
+        return p.firefox.launch(**options)
+
+    # macOS 27 protects the default Firefox application data directory, which
+    # prevents Playwright's Firefox from starting. Give each browser its own
+    # temporary application data instead.
+    app_data = tempfile.mkdtemp(prefix="ora-doc-monitor-firefox-")
+
+    def cleanup(*_args) -> None:
+        shutil.rmtree(app_data, ignore_errors=True)
+
+    atexit.register(cleanup)
+    worker_cleanups = getattr(_browser_cleanup_state, "callbacks", None)
+    if worker_cleanups is not None:
+        worker_cleanups.append(cleanup)
+    env: dict = dict(os.environ)
+    env["MOZ_APP_DATA"] = app_data
+    env["MOZ_LOCAL_APP_DATA"] = app_data
+    try:
+        browser = p.firefox.launch(env=env, **options)
+    except BaseException:
+        atexit.unregister(cleanup)
+        cleanup()
+        raise
+    browser.on("disconnected", cleanup)
+    return browser
 
 
 def _new_context(browser, storage_state: dict | None = None):
@@ -572,6 +623,7 @@ def _download_source(page: Page, context: BrowserContext, source: dict) -> None:
         logger.error(f"{_wid()}Timeout for source {source['doc_id']}: {e!r} — skipping")
 
 
+@_cleanup_worker_browser_data
 def _worker_download(
     source_queue: "queue.Queue[dict]",
     login_state: dict,

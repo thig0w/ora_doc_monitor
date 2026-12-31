@@ -303,3 +303,95 @@ def test_execute_with_retry_hook_failure_logged_not_raised(mocker):
     result = execute_with_retry(flaky, retries=2, on_retry=failing_hook)
 
     assert result == "done"  # Still succeeds despite hook failure
+
+
+# ---------------------------------------------------------------------------
+# _launch_browser
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_launch_browser_non_macos_uses_default_environment(mocker, platform):
+    import auth_extractor
+
+    mocker.patch.object(auth_extractor.sys, "platform", platform)
+    p = mocker.Mock()
+
+    result = auth_extractor._launch_browser(p, headed=False)
+
+    assert result is p.firefox.launch.return_value
+    p.firefox.launch.assert_called_once_with(
+        headless=True,
+        slow_mo=0,
+        firefox_user_prefs={"pdfjs.disabled": True},
+    )
+
+
+def test_launch_browser_macos_isolates_and_cleans_app_data(mocker, monkeypatch):
+    import os
+
+    import auth_extractor
+
+    mocker.patch.object(auth_extractor.sys, "platform", "darwin")
+    monkeypatch.setenv("ORA_TEST_VAR", "kept")
+    monkeypatch.delenv("MOZ_APP_DATA", raising=False)
+    monkeypatch.delenv("MOZ_LOCAL_APP_DATA", raising=False)
+    dirs = []
+    for headed in (False, True):
+        p = mocker.Mock()
+        browser = auth_extractor._launch_browser(p, headed=headed)
+        kwargs = p.firefox.launch.call_args.kwargs
+        app_data = kwargs["env"]["MOZ_APP_DATA"]
+        dirs.append(app_data)
+        assert os.path.isdir(app_data)
+        assert kwargs["env"]["MOZ_LOCAL_APP_DATA"] == app_data
+        assert kwargs["env"]["ORA_TEST_VAR"] == "kept"
+        assert kwargs["headless"] is (not headed)
+        assert kwargs["slow_mo"] == (300 if headed else 0)
+        assert kwargs["firefox_user_prefs"] == {"pdfjs.disabled": True}
+        event, callback = browser.on.call_args.args
+        assert event == "disconnected"
+        callback(browser)
+        assert not os.path.exists(app_data)
+    assert dirs[0] != dirs[1]
+    assert "MOZ_APP_DATA" not in os.environ
+    assert "MOZ_LOCAL_APP_DATA" not in os.environ
+
+
+def test_launch_browser_macos_cleans_up_after_launch_failure(mocker):
+    import os
+
+    import auth_extractor
+
+    mocker.patch.object(auth_extractor.sys, "platform", "darwin")
+    p = mocker.Mock()
+    p.firefox.launch.side_effect = RuntimeError("launch failed")
+
+    with pytest.raises(RuntimeError, match="launch failed"):
+        auth_extractor._launch_browser(p, headed=False)
+
+    app_data = p.firefox.launch.call_args.kwargs["env"]["MOZ_APP_DATA"]
+    assert not os.path.exists(app_data)
+
+
+def test_worker_cleanup_removes_data_after_playwright_stops(mocker):
+    import os
+
+    import auth_extractor
+
+    mocker.patch.object(auth_extractor.sys, "platform", "darwin")
+    dirs = []
+
+    @auth_extractor._cleanup_worker_browser_data
+    def worker():
+        p = mocker.Mock()
+        browser = auth_extractor._launch_browser(p, headed=False)
+        app_data = p.firefox.launch.call_args.kwargs["env"]["MOZ_APP_DATA"]
+        dirs.append(app_data)
+        browser.on.call_args.args[1](browser)
+        os.makedirs(app_data, exist_ok=True)
+
+    worker()
+
+    assert not os.path.exists(dirs[0])
+    assert auth_extractor._browser_cleanup_state.callbacks is None
