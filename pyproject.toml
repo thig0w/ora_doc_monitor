@@ -137,9 +137,9 @@ docstring-code-line-length = "dynamic"
 PYTHONPATH = "source"
 
 [tool.poe.tasks.sync]
-help     = "Upgrade all deps (no cache) and reinstall Playwright Firefox"
+help     = "Upgrade all deps including RAG (no cache) and reinstall Playwright Firefox"
 sequence = [
-    { cmd = "uv --no-cache sync --link-mode=copy --upgrade" },
+    { cmd = "uv --no-cache sync --link-mode=copy --upgrade --extra rag" },
     { cmd = "playwright install firefox" },
 ]
 
@@ -192,4 +192,4 @@ cmd  = "pre-commit run --all-files"
 
 [tool.poe.tasks.index]
 help = "Drop and rebuild the RAG vector index from all doc folders"
-cmd  = "uv run python -m source.rag_indexer"
+cmd  = "uv run --extra rag python -m source.rag_indexer"

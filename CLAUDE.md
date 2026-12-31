@@ -32,7 +32,8 @@ poe check        # Lint + format-check (CI-style, no writes)
 poe lint-fix     # Lint with auto-fix
 poe format       # Format with ruff
 poe pre-commit   # Run pre-commit hooks on all files
-poe sync         # Upgrade all deps (no cache) and reinstall Playwright Firefox
+poe index        # Rebuild the RAG index (installs the rag extra if needed)
+poe sync         # Upgrade all deps including RAG (no cache) and reinstall Playwright Firefox
 ```
 
 ## Running the Application

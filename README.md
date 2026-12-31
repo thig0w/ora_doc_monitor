@@ -54,6 +54,20 @@ python -m source.cli --download
 python -m source.cli --workers 4
 ```
 
+## RAG Index
+
+```bash
+# Rebuild the RAG vector index (installs the rag extra automatically if needed)
+uv run poe index
+```
+
+The initial `uv sync` installs only the base and development dependencies.
+`uv run poe sync` upgrades and installs the base, development, and RAG dependencies,
+so it preserves the RAG environment between indexing runs.
+You can also install the RAG dependencies in advance with `uv sync --extra rag`.
+A plain manual `uv sync` removes optional dependencies, including `rag`;
+the next `uv run poe index` reinstalls them automatically.
+
 ## How It Works
 
 1. **Download** — Fetches PDFs in parallel from two source types into temporary `_work` folders:
