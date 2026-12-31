@@ -56,17 +56,15 @@ python -m source.cli --workers 4
 
 ## RAG Index
 
+RAG is optional. The following command installs the `rag` extra on demand
+and rebuilds the vector index:
+
 ```bash
-# Rebuild the RAG vector index (installs the rag extra automatically if needed)
 uv run poe index
 ```
 
-The initial `uv sync` installs only the base and development dependencies.
-`uv run poe sync` upgrades and installs the base, development, and RAG dependencies,
-so it preserves the RAG environment between indexing runs.
-You can also install the RAG dependencies in advance with `uv sync --extra rag`.
-A plain manual `uv sync` removes optional dependencies, including `rag`;
-the next `uv run poe index` reinstalls them automatically.
+A later `uv run poe sync` or `uv sync` removes these optional dependencies,
+which is expected. The next `uv run poe index` reinstalls them automatically.
 
 ## How It Works
 
