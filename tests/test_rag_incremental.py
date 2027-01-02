@@ -226,7 +226,7 @@ def test_removed_duplicate_source_promotes_remaining_copy(corpus, spy):
     assert any(r[1] == "func_docs/guide_a_copy.pdf" for r in _chunks(db))
 
 
-def test_default_run_migrates_v1_index_first(corpus, spy, monkeypatch):
+def test_default_run_migrates_index_schema_v1_first(corpus, spy, monkeypatch):
     db = corpus / rag_indexer.DB_PATH
     _build_v1_db(db, {"func_docs/guide_a.pdf": 3})
     # Replace placeholder PDFs with the corpus files already on disk.
