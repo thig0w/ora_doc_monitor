@@ -1078,8 +1078,9 @@ def _cache_sources(
 ) -> tuple[list[Path], Path | None]:
     """Existing databases whose embedding_cache a rebuild can reuse.
 
-    A v1.4.0 index is migrated in place first so its stored vectors seed the
-    cache. A leftover building database from an interrupted rebuild keeps the
+    A v1.4.0 index (index schema v1) is migrated in place first so its
+    stored vectors seed the cache. A leftover building database from an interrupted
+    rebuild keeps the
     batches it had checkpointed.
     """
     sources: list[Path] = []
@@ -1092,7 +1093,8 @@ def _cache_sources(
             conn.close()
         if version == 1:
             console.print(
-                "[bold]Migrating v1.4.0 index to schema v2 before rebuild...[/bold]"
+                "[bold]Migrating v1.4.0 index (index schema v1) to index schema v2 "
+                "before rebuild...[/bold]"
             )
             migrate_index(db_path)
             version = 2

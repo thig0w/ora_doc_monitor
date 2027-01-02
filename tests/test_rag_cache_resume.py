@@ -193,13 +193,14 @@ def test_changed_doc_with_repeated_text_embeds_only_new_texts(corpus, embedder):
 def test_rebuild_after_migration_embeds_nothing(corpus, embedder):
     db = _db(corpus)
     rag_indexer.main([])
-    # Recreate the corpus as a v1 index by rebuilding, then downgrade.
+    # Recreate the corpus as a v1.4.0 index (index schema v1) by rebuilding, then
+    # downgrade.
     conn = open_index(db)
     n_chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
     conn.close()
     assert n_chunks > 0
 
-    # Turn the v2 DB into v1 layout.
+    # Turn the index schema v2 database into the index schema v1 layout.
     import rag_schema
 
     conn = duckdb_connect(db)
