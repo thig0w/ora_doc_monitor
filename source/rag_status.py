@@ -27,7 +27,7 @@ def render_status(db_path: Path, limit: int = 10) -> str:
         if version == 1:
             raise SystemExit(
                 "Found an index built by app v1.4.0 (index schema v1); run "
-                "python -m source.rag_indexer --migrate first"
+                "uv run poe migrate first"
             )
         if version is None:
             raise SystemExit(f"Database has no RAG index schema: {db_path}")
@@ -74,7 +74,7 @@ def render_status(db_path: Path, limit: int = 10) -> str:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="python -m source.rag_status",
+        prog="poe index-status",
         description="Show the latest RAG indexing runs (read-only).",
     )
     parser.add_argument("--db", default="rag_index.duckdb", help="index file")

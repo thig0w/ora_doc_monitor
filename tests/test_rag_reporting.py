@@ -159,7 +159,7 @@ def test_index_status_missing_and_index_schema_v1(tmp_path, monkeypatch):
     assert not (tmp_path / "rag_index.duckdb").exists()
 
     _build_v1_db(tmp_path / "rag_index.duckdb", {"func_docs/a.pdf": 1})
-    with pytest.raises(SystemExit, match="--migrate"):
+    with pytest.raises(SystemExit, match="poe migrate"):
         rag_status.main([])
 
 
@@ -174,5 +174,26 @@ def test_rag_remains_optional_extra():
     )
     tasks = config["tool"]["poe"]["tasks"]
     assert "--extra" not in str(tasks["sync"])
-    for name in ("index", "index-status"):
+    for name in ("index", "migrate", "index-status"):
         assert "--extra rag" in tasks[name]["cmd"]
+
+
+def test_poe_rag_tasks_and_documentation():
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text())
+    poe = config["tool"]["poe"]
+    assert poe["env"]["PYTHONPATH"] == "source"
+    tasks = poe["tasks"]
+    assert tasks["index"]["cmd"] == "uv run --extra rag python -m source.rag_indexer"
+    assert (
+        tasks["migrate"]["cmd"]
+        == "uv run --extra rag python -m source.rag_indexer --migrate"
+    )
+    assert (
+        tasks["index-status"]["cmd"] == "uv run --extra rag python -m source.rag_status"
+    )
+    for name in ("README.md", "CLAUDE.md"):
+        text = (root / name).read_text()
+        assert "python -m source" not in text, name
+        for command in ("poe index", "poe index --rebuild", "poe migrate"):
+            assert command in text, (name, command)

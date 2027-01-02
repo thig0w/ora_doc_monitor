@@ -1247,7 +1247,7 @@ def _refuse_newer_schema(db_path: Path) -> None:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="python -m source.rag_indexer",
+        prog="poe index",
         description=(
             "Update the RAG vector index from the downloaded doc folders. "
             "By default only new, changed and removed documents are processed."

@@ -42,22 +42,22 @@ Requires the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) t
 
 ```bash
 # Download all sources and run diff
-python -m source.cli
+uv run poe run
 
 # Download MOS (authenticated) docs only
-python -m source.cli --auth_docs
+uv run poe run-auth
 
 # Download public docs only
-python -m source.cli --no_auth_docs
+uv run poe run-noauth
 
 # Show the Firefox browser window instead of running headless
-python -m source.cli --headed
+uv run poe run-headed
 
 # Download only, skip the diff step
-python -m source.cli --download
+uv run poe run --download
 
 # Tune parallel auth-doc workers (default: 2, shares a single login session)
-python -m source.cli --workers 4
+uv run poe run --workers 4
 ```
 
 ## RAG Index
@@ -123,13 +123,13 @@ without recomputing embeddings. Both the default incremental command and
 updating the content:
 
 ```bash
-uv run poe index --migrate
-uv run poe index --migrate --db path/to/rag_index.duckdb
+uv run poe migrate
+uv run poe migrate --db path/to/rag_index.duckdb
 ```
 
 Migration seeds the embedding cache with the existing vectors and compacts the
-database file. Running `--migrate` on a current index does nothing. An index
-using a newer index schema version is refused.
+database file. Running `uv run poe migrate` on an index already using index schema v2
+does nothing. An index using a newer index schema version is refused.
 
 ### Embedding Cache and Resume
 

@@ -194,6 +194,10 @@ cmd  = "pre-commit run --all-files"
 help = "Update the RAG vector index incrementally from all doc folders"
 cmd  = "uv run --extra rag python -m source.rag_indexer"
 
+[tool.poe.tasks.migrate]
+help = "Migrate a v1.4.0 index (index schema v1) to index schema v2 in place"
+cmd  = "uv run --extra rag python -m source.rag_indexer --migrate"
+
 [tool.poe.tasks.index-status]
 help = "Show the latest RAG indexing runs (read-only)"
 cmd  = "uv run --extra rag python -m source.rag_status"
