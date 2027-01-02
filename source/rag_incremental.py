@@ -4,7 +4,7 @@ import contextlib
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -345,7 +345,9 @@ def index_incremental(ri, sources_auth, sources_noauth) -> IncrementalStats:
     try:
         if not db_path.exists():
             logger.info("No existing index; building a new one")
-            ri.index_docs(sources_auth, sources_noauth)
+            built = ri.index_docs(sources_auth, sources_noauth)
+            if built is not None:
+                stats = built
             stats.stages["total"] = time.perf_counter() - run_start
             return stats
 
@@ -534,34 +536,45 @@ def _schema_version_of(db_path: Path) -> int | None:
         conn.close()
 
 
-def _print_summary(stats: IncrementalStats, db_path: Path) -> None:
+def summary_lines(
+    stats: IncrementalStats, mode: str = "incremental", include_timings: bool = True
+) -> list[str]:
+    """Build the end-of-run summary shared by incremental runs and rebuilds."""
     lines = [
-        "RAG incremental indexing summary",
-        f"  migrated from index schema v1: {stats.migrated_from_v1}",
-        f"  docs seen:      {stats.docs_seen}",
-        f"  docs added:     {stats.docs_added}",
-        f"  docs changed:   {stats.docs_changed}",
-        f"  docs removed:   {stats.docs_removed}",
-        f"  docs unchanged: {stats.docs_unchanged}",
-        f"  docs skipped:   {stats.docs_skipped}",
-        f"  chunks written: {stats.chunks_written}",
-        f"  chunks embedded:{stats.chunks_embedded:>6}",
-        f"  chunks reused:  {stats.chunks_reused}",
-        f"  chunks deleted: {stats.chunks_deleted}",
+        f"RAG indexing summary ({mode})",
+        "  docs: "
+        f"seen={stats.docs_seen} added={stats.docs_added} "
+        f"changed={stats.docs_changed} removed={stats.docs_removed} "
+        f"unchanged={stats.docs_unchanged} skipped={stats.docs_skipped}",
+        "  chunks: "
+        f"written={stats.chunks_written} embedded={stats.chunks_embedded} "
+        f"reused={stats.chunks_reused} deleted={stats.chunks_deleted}",
     ]
-    for name in (
-        "migrate",
-        "inventory",
-        "extract",
-        "embed",
-        "load",
-        "index",
-        "total",
-    ):
-        if name in stats.stages:
-            lines.append(f"  {name:<10} {stats.stages[name]:>10.3f}s")
-    summary = "\n".join(lines)
-    console.print(summary)
+    if stats.migrated_from_v1:
+        lines.insert(1, "  migrated from index schema v1: True")
+    if include_timings:
+        lines.append("  stage timings (seconds):")
+        for name, seconds in stats.stages.items():
+            lines.append(f"    {name:<12} {seconds:>10.3f}s")
+    return lines
+
+
+def _print_summary(stats: IncrementalStats, db_path: Path) -> None:
+    stages = {
+        name: stats.stages[name]
+        for name in (
+            "migrate",
+            "inventory",
+            "extract",
+            "embed",
+            "load",
+            "index",
+            "total",
+        )
+        if name in stats.stages
+    }
+    lines = summary_lines(replace(stats, stages=stages))
+    console.print("\n".join(lines))
     for line in lines:
         logger.info(line)
     console.print(f"[green]Incremental index complete:[/green] {db_path}")

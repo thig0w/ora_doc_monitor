@@ -33,20 +33,35 @@ poe lint-fix     # Lint with auto-fix
 poe format       # Format with ruff
 poe pre-commit   # Run pre-commit hooks on all files
 poe index        # Update the RAG index incrementally (installs the optional rag extra if needed)
+poe migrate      # Migrate a v1.4.0 index to index schema v2 (installs the optional rag extra if needed)
+poe index-status # Show the latest RAG indexing runs, read-only (optional rag extra)
 poe sync         # Upgrade all deps (no cache) and reinstall Playwright Firefox
 ```
 
 RAG is optional. `poe index` installs the `rag` extra on demand. A later `poe sync` or `uv sync` removes it; this is expected, and the next `poe index` reinstalls it.
 
+## RAG Index
+
+The RAG indexer lives in `source/rag_indexer.py` (CLI and full builds), `source/rag_incremental.py` (incremental updates), `source/rag_cache.py` (embedding cache), `source/rag_schema.py` (index schema v2 and migration) and `source/rag_status.py` (read-only run history). It is an optional extra: `poe index`, `poe migrate` and `poe index-status` use `uv run --extra rag`; `poe sync` must not install these dependencies.
+
+- **Incremental by default:** `uv run poe index` compares SHA-256 file hashes and processes only new, changed and removed documents. If there is no index, it builds one. A run with no changes does not load the embedding model. When content changes, HNSW and FTS are dropped and rebuilt once at the end, because FTS does not see rows added later.
+- **`uv run poe index --rebuild`:** Extracts all documents into `rag_index_building.duckdb` and replaces the index when done. It reuses and fills the embedding cache, but does not carry over previous `ingestion_runs` rows.
+- **Migration:** `uv run poe migrate` upgrades a v1.4.0 index (index schema v1) in place to index schema v2 and seeds the cache from stored vectors, without recomputing embeddings; `uv run poe migrate --db <file>` selects another index file. The default command and `--rebuild` migrate a v1.4.0 index (index schema v1) automatically. Newer index schema versions are refused.
+- **Embedding cache and resume:** Cache key is (`chunk_hash`, `model_name`, `dim`). Only unique cache misses are embedded, in batches of 256 (`EMBED_CHECKPOINT_BATCH`), each committed to `embedding_cache`. Documents are written one transaction at a time. On the next incremental run, stale `running` rows in `ingestion_runs` become `interrupted`, uncommitted documents are redone, and cached vectors are reused. A restart of `--rebuild` also reads cached vectors from a leftover building database.
+- **`RAG_HASH_PRECHECK=1`:** Optional; incremental scans reuse the stored file hash when size and modification time are unchanged. Disabled by default, so every file is hashed.
+- **Missing-folder safety:** Incremental runs keep the documents of a source folder that is missing or no longer configured. An existing folder with no PDFs causes its documents to be removed. A full rebuild includes only files currently on disk.
+- **Tables:** `ingestion_runs` records each run's mode, status (`running`, `success`, `failed`, `interrupted`), document counters, `chunks_embedded` and `chunks_reused`, timings and errors. `index_meta` stores key/value metadata such as `schema_version`, model, dimension, extractor and `indexes_dirty`, which forces the next incremental run to rebuild the search indexes.
+- **Summary:** Both modes end with the added/changed/removed/unchanged document counts, embedded/reused chunk counts and stage timings, printed to the console and written to `rag_index_timing.log`.
+
 ## Running the Application
 
 ```bash
-python -m source.cli                  # Download all docs, then run diff
-python -m source.cli --auth_docs      # MOS authenticated docs only
-python -m source.cli --no_auth_docs   # Public docs only
-python -m source.cli --headed         # Show browser window (default: headless)
-python -m source.cli --download       # Skip diff comparison after download
-python -m source.cli --workers 4      # Parallel auth-doc workers (default: 2)
+poe run                  # Download all docs, then run diff
+poe run-auth             # MOS authenticated docs only
+poe run-noauth           # Public docs only
+poe run-headed           # Show browser window (default: headless)
+poe run --download       # Skip diff comparison after download
+poe run --workers 4      # Parallel auth-doc workers (default: 2)
 ```
 
 ## Linting & Formatting
