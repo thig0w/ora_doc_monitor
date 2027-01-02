@@ -26,7 +26,7 @@ def render_status(db_path: Path, limit: int = 10) -> str:
             raise SystemExit(str(exc)) from exc
         if version == 1:
             raise SystemExit(
-                "Index uses the v1.4.0 schema; run "
+                "Found an index built by app v1.4.0 (index schema v1); run "
                 "python -m source.rag_indexer --migrate first"
             )
         if version is None:
@@ -49,7 +49,8 @@ def render_status(db_path: Path, limit: int = 10) -> str:
 
     lines = [
         f"RAG index: {db_path}",
-        f"  schema={meta.get('schema_version')} model={meta.get('model_name')} "
+        f"  index_schema_version={meta.get('schema_version')} "
+        f"model={meta.get('model_name')} "
         f"dim={meta.get('embedding_dim')} indexes_dirty={meta.get('indexes_dirty')}",
         f"  documents={docs} chunks={chunks}",
         "",

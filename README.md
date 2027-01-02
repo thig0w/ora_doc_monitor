@@ -115,11 +115,11 @@ only the documents currently on disk, so documents from a missing source folder
 are not kept. It also starts a new run history; only the embedding cache is
 copied from the previous index.
 
-### Migration from v1.4.0
+### Migration from an index built by app v1.4.0
 
-An index built by v1.4.0 is upgraded to the current schema (v2) in place,
+An index built by app v1.4.0 (index schema v1) is upgraded to index schema v2 in place,
 without recomputing embeddings. Both the default incremental command and
-`--rebuild` migrate a v1.4.0 index automatically first. To migrate without
+`--rebuild` migrate a v1.4.0 index (index schema v1) automatically first. To migrate without
 updating the content:
 
 ```bash
@@ -129,7 +129,7 @@ uv run poe index --migrate --db path/to/rag_index.duckdb
 
 Migration seeds the embedding cache with the existing vectors and compacts the
 database file. Running `--migrate` on a current index does nothing. An index
-written by a newer schema version is refused.
+using a newer index schema version is refused.
 
 ### Embedding Cache and Resume
 
@@ -170,7 +170,7 @@ The DuckDB index contains these tables besides `chunks`:
 | `document_pages` | Extracted page content, stored as JSON blocks and plain text |
 | `embedding_cache` | Cached vectors keyed by chunk hash, model and dimension |
 | `ingestion_runs` | One row per run: mode, status (`running`, `success`, `failed` or `interrupted`), document and chunk counters, stage timings and error message |
-| `index_meta` | Index metadata: schema version, embedding model and dimension, extractor, chunker version, migration origin and whether the search indexes need to be rebuilt |
+| `index_meta` | Index metadata: index schema version (`schema_version` 2), embedding model and dimension, extractor, chunker version, migration origin and whether the search indexes need to be rebuilt |
 
 ## How It Works
 

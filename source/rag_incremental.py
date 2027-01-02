@@ -551,7 +551,7 @@ def summary_lines(
         f"reused={stats.chunks_reused} deleted={stats.chunks_deleted}",
     ]
     if stats.migrated_from_v1:
-        lines.insert(1, "  migrated from v1: True")
+        lines.insert(1, "  migrated from index schema v1: True")
     if include_timings:
         lines.append("  stage timings (seconds):")
         for name, seconds in stats.stages.items():

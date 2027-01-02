@@ -152,7 +152,7 @@ def test_index_status_is_read_only(corpus, capsys):
     assert out.index("incremental") < out.index("rebuild")
 
 
-def test_index_status_missing_and_v1(tmp_path, monkeypatch):
+def test_index_status_missing_and_index_schema_v1(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match="Index not found"):
         rag_status.main([])
