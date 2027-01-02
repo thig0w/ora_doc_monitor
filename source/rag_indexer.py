@@ -15,6 +15,7 @@ import numpy as np
 import pyarrow as pa
 import pymupdf
 from interface import console, logger
+from rag_incremental import IncrementalStats, index_incremental
 from rag_schema import (
     DOC_STATUS_DUPLICATE,
     DOC_STATUS_EXCLUDED,
@@ -871,7 +872,10 @@ def _write_timing_summary(
 
 
 def _bulk_insert(
-    conn: duckdb.DuckDBPyConnection, records: list[dict], embeddings: np.ndarray
+    conn: duckdb.DuckDBPyConnection,
+    records: list[dict],
+    embeddings: np.ndarray,
+    transactional: bool = True,
 ) -> None:
     if not records:
         return
@@ -904,7 +908,8 @@ def _bulk_insert(
     )
     conn.register("chunks_arrow", table)
     try:
-        conn.execute("BEGIN TRANSACTION")
+        if transactional:
+            conn.execute("BEGIN TRANSACTION")
         conn.execute(
             """
             INSERT INTO chunks (
@@ -918,9 +923,11 @@ def _bulk_insert(
             FROM chunks_arrow
             """
         )
-        conn.execute("COMMIT")
+        if transactional:
+            conn.execute("COMMIT")
     except Exception:
-        conn.execute("ROLLBACK")
+        if transactional:
+            conn.execute("ROLLBACK")
         raise
     finally:
         conn.unregister("chunks_arrow")
@@ -1071,9 +1078,18 @@ def _refuse_newer_schema(db_path: Path) -> None:
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m source.rag_indexer",
-        description="Build the RAG vector index from the downloaded doc folders.",
+        description=(
+            "Update the RAG vector index from the downloaded doc folders. "
+            "By default only new, changed and removed documents are processed."
+        ),
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="drop the existing index and rebuild it from all documents",
+    )
+    mode.add_argument(
         "--migrate",
         action="store_true",
         help=(
@@ -1090,7 +1106,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> IncrementalStats | None:
     args = _parse_args(argv)
     if args.migrate:
         db_path = Path(args.db)
@@ -1109,9 +1125,12 @@ def main(argv: list[str] | None = None) -> None:
                 f"{db_path} is already using index schema v{result.to_version}; "
                 "nothing to migrate"
             )
-        return
+        return None
     _auth, _noauth = _read_sources()
-    index_docs(_auth, _noauth)
+    if args.rebuild:
+        index_docs(_auth, _noauth)
+        return None
+    return index_incremental(sys.modules[__name__], _auth, _noauth)
 
 
 if __name__ == "__main__":
