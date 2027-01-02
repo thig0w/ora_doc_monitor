@@ -1,4 +1,4 @@
-"""Schema v2 and in-place migration from the v1.4.0 index layout."""
+"""Index schema v2 and in-place migration from the v1.4.0 index (index schema v1)."""
 
 import hashlib
 import shutil
@@ -63,7 +63,8 @@ def _tables(conn) -> set[str]:
 
 
 def _build_v1_db(path: Path, docs: dict[str, int], base_dir: Path | None = None):
-    """Create a database with the v1.4.0 layout, HNSW and FTS included.
+    """Create a database with the app v1.4.0 layout (index schema v1), HNSW and FTS
+    included.
 
     docs maps a relative source_path to its number of chunks. When base_dir is
     given, a PDF is written for each document.
@@ -157,11 +158,11 @@ def corpus(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Fresh build writes schema v2
+# Fresh build writes index schema v2
 # ---------------------------------------------------------------------------
 
 
-def test_fresh_build_writes_schema_v2(corpus):
+def test_fresh_build_writes_index_schema_v2(corpus):
     rag_indexer.index_docs([], [])
     conn = open_index(corpus / rag_indexer.DB_PATH)
 
@@ -250,7 +251,7 @@ def test_fresh_build_writes_schema_v2(corpus):
 
 
 # ---------------------------------------------------------------------------
-# Migration from v1
+# Migration from the v1.4.0 index (index schema v1)
 # ---------------------------------------------------------------------------
 
 
@@ -266,7 +267,7 @@ def v1_db(tmp_path, monkeypatch):
     return db
 
 
-def test_migrate_v1_in_place(v1_db, monkeypatch):
+def test_migrate_index_schema_v1_in_place(v1_db, monkeypatch):
     before = _snapshot_chunks(v1_db)
     conn = open_index(v1_db)
     assert get_schema_version(conn) == 1
@@ -386,7 +387,7 @@ def test_migration_without_pdfs_leaves_file_hash_null(tmp_path, monkeypatch):
     conn.close()
 
 
-def test_migrated_index_matches_fresh_v2_build(corpus):
+def test_migrated_index_matches_fresh_index_schema_v2_build(corpus):
     rag_indexer.index_docs([], [])
     db = corpus / rag_indexer.DB_PATH
     conn = open_index(db)
@@ -396,7 +397,8 @@ def test_migrated_index_matches_fresh_v2_build(corpus):
     ).fetchall()
     conn.close()
 
-    # Turn the fresh v2 build back into the v1 layout and migrate it again.
+    # Turn the fresh index schema v2 build back into the index schema v1 layout and
+    # migrate it again.
     conn = duckdb.connect(str(db))
     conn.execute("LOAD vss")
     conn.execute("SET hnsw_enable_experimental_persistence = true")
@@ -430,7 +432,7 @@ def test_migrated_index_matches_fresh_v2_build(corpus):
 
 
 # ---------------------------------------------------------------------------
-# Newer schema is refused
+# Newer index schema is refused
 # ---------------------------------------------------------------------------
 
 
@@ -442,7 +444,7 @@ def _make_newer(db: Path) -> None:
     conn.close()
 
 
-def test_newer_schema_is_refused(v1_db, monkeypatch):
+def test_newer_index_schema_is_refused(v1_db, monkeypatch):
     monkeypatch.setattr(rag_indexer, "_embed_texts", _fake_embed_texts)
     rag_indexer.migrate_index(v1_db)
     _make_newer(v1_db)
@@ -462,7 +464,7 @@ def test_cli_migrate(v1_db, capsys):
     assert "Migrated" in capsys.readouterr().out
     rag_indexer.main(["--migrate", "--db", str(v1_db)])
     out = " ".join(capsys.readouterr().out.split())
-    assert "already schema v2" in out
+    assert "already using index schema v2" in out
     conn = open_index(v1_db)
     assert get_schema_version(conn) == SCHEMA_VERSION
     conn.close()

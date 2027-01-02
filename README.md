@@ -72,7 +72,7 @@ uv run poe index
 A later `uv run poe sync` or `uv sync` removes these optional dependencies,
 which is expected. The next `uv run poe index` reinstalls them automatically.
 
-An index built by v1.4.0 can be upgraded to the current schema (v2) in place,
+An index built by app v1.4.0 (index schema v1) can be upgraded to index schema v2 in place,
 without rebuilding and without recomputing embeddings:
 
 ```bash
