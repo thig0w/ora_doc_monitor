@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import resource
+import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -15,6 +16,7 @@ import numpy as np
 import pyarrow as pa
 import pymupdf
 from interface import console, logger
+from rag_cache import embed_with_cache
 from rag_incremental import IncrementalStats, index_incremental
 from rag_schema import (
     DOC_STATUS_DUPLICATE,
@@ -951,12 +953,16 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
     run_started_at = datetime.now()
 
     _refuse_newer_schema(db_path)
+    cache_sources, saved_building = _cache_sources(db_path, building_path)
     _remove_db_files(building_path)
 
     conn = duckdb.connect(str(building_path))
     try:
         start = time.perf_counter()
         _setup_db(conn)
+        _import_cached_embeddings(conn, cache_sources)
+        if saved_building is not None:
+            _remove_db_files(saved_building)
         timings.stages["setup"] = time.perf_counter() - start
 
         start = time.perf_counter()
@@ -999,13 +1005,14 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         timings.stages["extract"] = time.perf_counter() - start
 
         start = time.perf_counter()
-        embeddings = (
-            _embed_texts([r["chunk_text"] for r in records])
-            if records
-            else np.empty((0, EMBEDDING_DIM), dtype=np.float32)
+        embeddings, chunks_embedded, chunks_reused = embed_with_cache(
+            sys.modules[__name__], conn, records
         )
         timings.stages["embed"] = time.perf_counter() - start
         timings.stages["model_load"] = 0.0
+        console.print(
+            f"Embeddings: {chunks_embedded} computed, {chunks_reused} reused from cache"
+        )
 
         start = time.perf_counter()
         _bulk_insert(conn, records, embeddings)
@@ -1024,8 +1031,8 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
                 if d.status in (DOC_STATUS_EXCLUDED, DOC_STATUS_DUPLICATE)
             ),
             chunks_written=len(records),
-            chunks_embedded=len(records),
-            chunks_reused=0,
+            chunks_embedded=chunks_embedded,
+            chunks_reused=chunks_reused,
         )
         upsert_documents(conn, documents, run_id)
         fill_embedding_cache(conn, EMBEDDING_MODEL, EMBEDDING_DIM)
@@ -1059,9 +1066,82 @@ def index_docs(sources_auth: list[dict], sources_noauth: list[dict]) -> None:
         timings.stages["total"] = time.perf_counter() - run_start
         logger.critical(f"Indexing failed — partial database at: {building_path}")
         conn.close()
+        if saved_building is not None:
+            _remove_db_files(saved_building)
         raise
     finally:
         logger.remove(log_sink)
+
+
+def _cache_sources(
+    db_path: Path, building_path: Path
+) -> tuple[list[Path], Path | None]:
+    """Existing databases whose embedding_cache a rebuild can reuse.
+
+    A v1.4.0 index (index schema v1) is migrated in place first so its
+    stored vectors seed the cache. A leftover building database from an interrupted
+    rebuild keeps the
+    batches it had checkpointed.
+    """
+    sources: list[Path] = []
+    saved_building: Path | None = None
+    if db_path.exists():
+        conn = duckdb.connect(str(db_path), read_only=True)
+        try:
+            version = check_schema_supported(conn)
+        finally:
+            conn.close()
+        if version == 1:
+            console.print(
+                "[bold]Migrating v1.4.0 index (index schema v1) to index schema v2 "
+                "before rebuild...[/bold]"
+            )
+            migrate_index(db_path)
+            version = 2
+        if version == 2:
+            sources.append(db_path)
+    if building_path.exists():
+        # Copy it aside: the building file is recreated right afterwards.
+        saved_building = building_path.with_name(
+            building_path.stem + ".cache_source.duckdb"
+        )
+        _remove_db_files(saved_building)
+        shutil.copy(building_path, saved_building)
+        wal = building_path.with_name(building_path.name + ".wal")
+        if wal.exists():
+            shutil.copy(wal, saved_building.with_name(saved_building.name + ".wal"))
+        sources.append(saved_building)
+    return sources, saved_building
+
+
+def _import_cached_embeddings(
+    conn: duckdb.DuckDBPyConnection, sources: list[Path]
+) -> None:
+    """Copy embedding_cache rows from earlier databases into this build."""
+    for i, source in enumerate(sources):
+        alias = f"cache_src_{i}"
+        try:
+            escaped = source.resolve().as_posix().replace("'", "''")
+            conn.execute(f"ATTACH '{escaped}' AS {alias} (READ_ONLY)")
+            conn.execute(
+                f"""
+                INSERT INTO embedding_cache (chunk_hash, model_name, dim, embedding)
+                SELECT s.chunk_hash, s.model_name, s.dim, s.embedding
+                FROM {alias}.embedding_cache s
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM embedding_cache c
+                    WHERE c.chunk_hash = s.chunk_hash
+                      AND c.model_name = s.model_name
+                      AND c.dim = s.dim
+                )
+                """
+            )
+            conn.execute(f"DETACH {alias}")
+        except Exception as exc:
+            logger.warning(f"Embedding cache not imported from {source.name}: {exc}")
+    row = conn.execute("SELECT count(*) FROM embedding_cache").fetchone()
+    if sources:
+        logger.info(f"embedding cache imported rows={row[0]}")
 
 
 def _refuse_newer_schema(db_path: Path) -> None:
