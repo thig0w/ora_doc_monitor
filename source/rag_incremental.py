@@ -214,7 +214,8 @@ def detect_changes(
         )
         if same and info.status == DOC_STATUS_INDEXED:
             # Re-extract when the extractor differs from the one that
-            # produced the stored chunks. Migrated v1 rows have no extractor
+            # produced the stored chunks. Migrated rows from index schema v1 have no
+            # extractor
             # recorded; they were built with the index extractor.
             used = prev.extractor or index_extractor
             if used is not None and used != extractor:
@@ -352,7 +353,10 @@ def index_incremental(ri, sources_auth, sources_noauth) -> IncrementalStats:
 
         version = _schema_version_of(db_path)
         if version == V1_SCHEMA_VERSION:
-            console.print("[bold]Migrating v1.4.0 index to schema v2...[/bold]")
+            console.print(
+                "[bold]Migrating v1.4.0 index (index schema v1) to index schema "
+                "v2...[/bold]"
+            )
             start = time.perf_counter()
             ri.migrate_index(db_path)
             stats.migrated_from_v1 = True

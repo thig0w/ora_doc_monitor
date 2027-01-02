@@ -192,9 +192,11 @@ def open_index(
 
 
 def migrate_index(path: str | Path = DB_PATH, base_dir: str | Path | None = None):
-    """Migrate an existing v1.4.0 index file to schema v2 in place.
+    """Migrate an index built by app v1.4.0 (index schema v1) to index schema v2.
 
-    Does nothing if the index is already schema v2. Never recomputes
+    The migration is done in place.
+
+    Does nothing if the index is already using index schema v2. Never recomputes
     embeddings: the cache is seeded from the stored vectors.
     """
     return migrate_index_file(
@@ -1166,8 +1168,9 @@ def _cache_sources(
 ) -> tuple[list[Path], Path | None]:
     """Existing databases whose embedding_cache a rebuild can reuse.
 
-    A v1.4.0 index is migrated in place first so its stored vectors seed the
-    cache. A leftover building database from an interrupted rebuild keeps the
+    A v1.4.0 index (index schema v1) is migrated in place first so its
+    stored vectors seed the cache. A leftover building database from an interrupted
+    rebuild keeps the
     batches it had checkpointed.
     """
     sources: list[Path] = []
@@ -1180,7 +1183,8 @@ def _cache_sources(
             conn.close()
         if version == 1:
             console.print(
-                "[bold]Migrating v1.4.0 index to schema v2 before rebuild...[/bold]"
+                "[bold]Migrating v1.4.0 index (index schema v1) to index schema v2 "
+                "before rebuild...[/bold]"
             )
             migrate_index(db_path)
             version = 2
@@ -1259,7 +1263,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--migrate",
         action="store_true",
         help=(
-            "migrate an existing v1.4.0 index to schema v2 in place, "
+            "migrate an existing v1.4.0 index (index schema v1) to index schema v2 in "
+            "place, "
             "without rebuilding or recomputing embeddings"
         ),
     )
@@ -1280,14 +1285,15 @@ def main(argv: list[str] | None = None) -> IncrementalStats | None:
         result = migrate_index(db_path)
         if result.migrated:
             console.print(
-                f"[green]Migrated[/green] {db_path} to schema v2: "
+                f"[green]Migrated[/green] {db_path} to index schema v2: "
                 f"{result.chunks} chunks, {result.documents} documents, "
                 f"{result.cache_rows} cached embeddings, "
                 f"{result.seconds:.2f}s"
             )
         else:
             console.print(
-                f"{db_path} is already schema v{result.to_version}; nothing to migrate"
+                f"{db_path} is already using index schema v{result.to_version}; "
+                "nothing to migrate"
             )
         return None
     _auth, _noauth = _read_sources()

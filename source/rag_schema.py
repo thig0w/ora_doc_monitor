@@ -1,7 +1,8 @@
-"""RAG index schema v2: table definitions, index_meta helpers and v1 migration.
+"""RAG index schema v2: table definitions, index_meta helpers and migration
+from index schema v1.
 
-Schema v1 is the layout written by release v1.4.0: a single ``chunks`` table.
-Schema v2 keeps ``chunks`` (same column names, so ``search()`` keeps working)
+Index schema v1 is the layout written by app v1.4.0: a single ``chunks`` table.
+Index schema v2 keeps ``chunks`` (same column names, so ``search()`` keeps working)
 and adds ``doc_key``, ``chunk_hash`` and ``token_count`` to it, plus the tables
 ``documents``, ``document_pages``, ``embedding_cache``, ``ingestion_runs`` and
 ``index_meta``.
@@ -49,11 +50,11 @@ DOC_STATUS_ERROR = "error"
 
 
 class SchemaError(RuntimeError):
-    """The database schema is not supported by this version of the code."""
+    """The index schema is not supported by this application."""
 
 
 class NewerSchemaError(SchemaError):
-    """The database was written by a newer schema version."""
+    """The database uses a newer index schema version."""
 
 
 @dataclass
@@ -151,9 +152,9 @@ def set_meta(conn: duckdb.DuckDBPyConnection, key: str, value: str) -> None:
 
 
 def get_schema_version(conn: duckdb.DuckDBPyConnection) -> int | None:
-    """Return the schema version, or None if the database has no RAG schema.
+    """Return the index schema version, or None if the database has no RAG schema.
 
-    A database with ``chunks`` but no ``index_meta`` is schema v1.
+    A database with ``chunks`` but no ``index_meta`` uses index schema v1.
     """
     if table_exists(conn, "index_meta"):
         value = get_meta(conn, META_SCHEMA_VERSION)
@@ -174,7 +175,7 @@ def check_schema_supported(conn: duckdb.DuckDBPyConnection) -> int | None:
     if version is not None and version > SCHEMA_VERSION:
         raise NewerSchemaError(
             f"Index schema version {version} is newer than the supported "
-            f"version {SCHEMA_VERSION}; upgrade the application"
+            f"index schema version {SCHEMA_VERSION}; upgrade the application"
         )
     return version
 
@@ -190,7 +191,7 @@ def create_schema_v2(
     model_name: str,
     extractor: str | None = None,
 ) -> None:
-    """Create a fresh schema v2 (drops an existing ``chunks`` table)."""
+    """Create a fresh index schema v2 (drops an existing ``chunks`` table)."""
     conn.execute("DROP SEQUENCE IF EXISTS chunk_id_seq")
     for table in V2_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
@@ -450,14 +451,15 @@ def migrate_to_v2(
     embedding_dim: int,
     base_dir: Path | None = None,
 ) -> MigrationResult:
-    """Upgrade an open index to schema v2 in place.
+    """Upgrade an open index to index schema v2 in place.
 
-    A v1 database (``chunks`` without ``index_meta``) is upgraded in a single
+    A v1.4.0 index (index schema v1, with ``chunks`` but no ``index_meta``) is upgraded
+    in a single
     transaction: new columns and tables are added, ``chunk_hash`` is computed
     from the stored text, ``documents`` is filled from ``chunks`` and
     ``embedding_cache`` is seeded from the stored embeddings, so no embedding
-    is recomputed. A v2 database is left unchanged. A newer schema raises
-    NewerSchemaError.
+    is recomputed. An index using index schema v2 is left unchanged.
+    A newer index schema raises NewerSchemaError.
 
     ``base_dir`` is the folder the relative ``source_path`` values refer to
     (the working directory of the build). It defaults to the current working
@@ -471,7 +473,7 @@ def migrate_to_v2(
         chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
         return MigrationResult(False, version, version, chunks=int(chunks))
     if version != V1_SCHEMA_VERSION:
-        raise SchemaError(f"No migration path from schema version {version}")
+        raise SchemaError(f"No migration path from index schema version {version}")
 
     base = Path(base_dir) if base_dir is not None else Path(os.getcwd())
     started_at = datetime.now()
@@ -556,7 +558,8 @@ def migrate_to_v2(
     conn.execute("CHECKPOINT")
     seconds = time.perf_counter() - start
     logger.info(
-        f"Migrated index to schema v2: chunks={chunk_count} documents={len(docs)} "
+        f"Migrated index to index schema v2: chunks={chunk_count} "
+        f"documents={len(docs)} "
         f"cache_rows={cache_rows} hashed_files={hashed} missing_files={missing} "
         f"seconds={seconds:.3f}"
     )
@@ -636,7 +639,7 @@ def migrate_index_file(
     base_dir: Path | None = None,
     compact: bool = True,
 ) -> MigrationResult:
-    """Open an index file for writing and migrate it to schema v2.
+    """Open an index file for writing and migrate it to index schema v2.
 
     After a migration the file is compacted unless compact is false.
     """
